@@ -29,6 +29,9 @@ jobs:
     container:
       image: ubuntu:20.04
     timeout-minutes: 360
+    # GitHub Actions containers run as root; GNU tar's configure script rejects that by default.
+    env:
+      FORCE_UNSAFE_CONFIGURE: '1'
 
     steps:
       - name: Check out source
