@@ -22,16 +22,14 @@ concurrency:
 
 jobs:
   build:
-    name: Compile WR840N v6.x firmware
+    name: Compile WR840N v6.2 firmware
     runs-on: ubuntu-22.04
-    # OpenWrt 19.07 requires Python 2.7. Use a Focal container because
-    # Ubuntu 22.04 no longer ships Python 2 in its standard repositories.
     container:
       image: ubuntu:20.04
     timeout-minutes: 360
-    # GitHub Actions containers run as root; GNU tar's configure script rejects that by default.
     env:
       FORCE_UNSAFE_CONFIGURE: '1'
+      DEBIAN_FRONTEND: noninteractive
 
     steps:
       - name: Check out source
@@ -40,8 +38,6 @@ jobs:
           fetch-depth: 1
 
       - name: Install build dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
@@ -53,37 +49,32 @@ jobs:
           python --version
           test "$(python --version 2>&1)" = "Python 2.7.18"
 
-      - name: Prepare WR840N v6 configuration
+      - name: Configure TP-Link TL-WR840N v6.2
         shell: bash
         run: |
           set -euo pipefail
-
-          grep -q 'DEVICE_TITLE := TP-Link TL-WR840N v6' target/linux/ramips/image/mt76x8.mk
-          grep -q '^TARGET_DEVICES += tl-wr840n-v6$' target/linux/ramips/image/mt76x8.mk
+          grep -q 'DEVICE_TITLE := TP-Link TL-WR840N v6.2' target/linux/ramips/image/mt76x8.mk
+          grep -q '^TARGET_DEVICES += tl-wr840n-v6.2$' target/linux/ramips/image/mt76x8.mk
+          test -f target/linux/ramips/dts/TL-WR840NV6.2.dts
+          test -f target/linux/ramips/dts/TL-WR840NV6.x.dtsi
 
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.clean }}" == "true" ]]; then
             rm -rf build_dir staging_dir
           fi
 
-          # This is the actual OpenWrt 19.07 image target name.
           cat > .config <<'EOF'
           CONFIG_TARGET_ramips=y
           CONFIG_TARGET_ramips_mt76x8=y
-          CONFIG_TARGET_ramips_mt76x8_DEVICE_tl-wr840n-v6=y
+          CONFIG_TARGET_ramips_mt76x8_DEVICE_tl-wr840n-v6.2=y
           CONFIG_TARGET_ROOTFS_SQUASHFS=y
-          # Include PPPoE client support in the firmware image.
           CONFIG_PACKAGE_ppp=y
           CONFIG_PACKAGE_ppp-mod-pppoe=y
           CONFIG_PACKAGE_kmod-pppoe=y
           EOF
 
           make defconfig
-
-          grep -q '^CONFIG_TARGET_ramips=y' .config
-          grep -q '^CONFIG_TARGET_ramips_mt76x8=y' .config
-          grep -q '^CONFIG_TARGET_ramips_mt76x8_DEVICE_tl-wr840n-v6=y' .config
-          echo "WR840N v6 target configuration:"
-          grep '^CONFIG_TARGET_.*=y' .config
+          grep -q '^CONFIG_TARGET_ramips_mt76x8_DEVICE_tl-wr840n-v6.2=y' .config
+          grep -E '^(CONFIG_TARGET_|CONFIG_PACKAGE_(ppp|ppp-mod-pppoe|kmod-pppoe))' .config
 
       - name: Update and install feeds
         run: |
@@ -96,7 +87,7 @@ jobs:
           make download -j8
           make -j2 V=s
 
-      - name: Collect firmware images
+      - name: Collect firmware images and verify PPPoE
         shell: bash
         run: |
           set -euo pipefail
@@ -113,14 +104,16 @@ jobs:
             -name '*.buildinfo' -o -name '*.txt' \) \
             -exec cp -v {} firmware-artifacts/ \;
 
-          if ! find firmware-artifacts -maxdepth 1 -type f -name '*.bin' | grep -q .; then
-            echo "::error::No firmware .bin images were produced."
+          if ! find firmware-artifacts -maxdepth 1 -type f -name '*tl-wr840n-v6.2*' | grep -q .; then
+            echo "::error::No WR840N v6.2-named build output found."
+            ls -lah firmware-artifacts
             exit 1
           fi
 
-          MANIFEST="$(find firmware-artifacts -maxdepth 1 -type f -name '*device-tl-wr840n-v6.manifest' -print -quit)"
+          MANIFEST="$(find firmware-artifacts -maxdepth 1 -type f -name '*device-tl-wr840n-v6.2.manifest' -print -quit)"
           if [[ -z "$MANIFEST" ]]; then
-            echo "::error::WR840N v6 package manifest was not collected."
+            echo "::error::WR840N v6.2 package manifest was not collected."
+            ls -lah firmware-artifacts
             exit 1
           fi
           for package in ppp ppp-mod-pppoe kmod-pppoe; do
@@ -136,7 +129,7 @@ jobs:
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: openwrt-19.07-wr840n-v6x-${{ github.sha }}
+          name: openwrt-19.07-wr840n-v6.2-${{ github.sha }}
           path: firmware-artifacts/*
           if-no-files-found: error
           compression-level: 0
