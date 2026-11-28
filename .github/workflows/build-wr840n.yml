@@ -71,6 +71,10 @@ jobs:
           CONFIG_TARGET_ramips_mt76x8=y
           CONFIG_TARGET_ramips_mt76x8_DEVICE_tl-wr840n-v6=y
           CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          # Include PPPoE client support in the firmware image.
+          CONFIG_PACKAGE_ppp=y
+          CONFIG_PACKAGE_ppp-mod-pppoe=y
+          CONFIG_PACKAGE_kmod-pppoe=y
           EOF
 
           make defconfig
@@ -104,15 +108,27 @@ jobs:
           fi
 
           mkdir -p firmware-artifacts
-          find "$OUTPUT" -maxdepth 1 -type f \\( \
+          find "$OUTPUT" -maxdepth 1 -type f \( \
             -name '*.bin' -o -name '*.img' -o -name '*.manifest' -o \
-            -name '*.buildinfo' -o -name '*.txt' \\) \\
-            -exec cp -v {} firmware-artifacts/ \\;
+            -name '*.buildinfo' -o -name '*.txt' \) \
+            -exec cp -v {} firmware-artifacts/ \;
 
           if ! find firmware-artifacts -maxdepth 1 -type f -name '*.bin' | grep -q .; then
             echo "::error::No firmware .bin images were produced."
             exit 1
           fi
+
+          MANIFEST="$(find firmware-artifacts -maxdepth 1 -type f -name '*device-tl-wr840n-v6.manifest' -print -quit)"
+          if [[ -z "$MANIFEST" ]]; then
+            echo "::error::WR840N v6 package manifest was not collected."
+            exit 1
+          fi
+          for package in ppp ppp-mod-pppoe kmod-pppoe; do
+            if ! grep -q "^$package " "$MANIFEST"; then
+              echo "::error::Required PPPoE package missing from firmware manifest: $package"
+              exit 1
+            fi
+          done
 
           (cd firmware-artifacts && sha256sum * > SHA256SUMS)
           ls -lh firmware-artifacts
