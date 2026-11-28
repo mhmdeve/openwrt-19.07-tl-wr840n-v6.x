@@ -1,0 +1,135 @@
+name: Build OpenWrt firmware (TP-Link TL-WR840N v6.x)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "OpenWrt device profile"
+        required: true
+        default: "tplink_tl-wr840n-v6"
+        type: choice
+        options:
+          - tplink_tl-wr840n-v6
+      clean:
+        description: "Run a clean build (remove build_dir and staging_dir first)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wr840n-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compile WR840N v6.x firmware
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ccache ecj fastjar file g++ gawk gettext \
+            git java-propose-classpath libelf-dev libncurses5-dev \
+            libncursesw5-dev libssl-dev python3 python3-distutils \
+            python3-setuptools python3-dev rsync subversion swig \
+            time unzip wget xsltproc zlib1g-dev
+
+      - name: Prepare build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # This repository is specifically customized for the WR840N v6.x.
+          # The upstream profile name is verified in the target image metadata.
+          grep -Rqs 'TL-WR840N v6' target/linux/ramips || {
+            echo "::error::WR840N v6 device definition was not found in this source tree."
+            exit 1
+          }
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.clean }}" == "true" ]]; then
+            rm -rf build_dir staging_dir
+          fi
+
+          if [[ -f .config ]]; then
+            echo "Using the repository's existing .config"
+          else
+            echo "No .config found; generating a minimal WR840N v6.x configuration."
+            make defconfig
+            make menuconfig </dev/null || true
+            ./scripts/config \
+              --enable TARGET_ramips \
+              --enable TARGET_ramips_mt76x8 \
+              --enable TARGET_ramips_mt76x8_DEVICE_tplink_tl-wr840n-v6
+            make defconfig
+          fi
+
+          # Assert that the final configuration targets the expected SoC/profile.
+          grep -q '^CONFIG_TARGET_ramips=y' .config
+          grep -q '^CONFIG_TARGET_ramips_mt76x8=y' .config
+          grep -q '^CONFIG_TARGET_ramips_mt76x8_DEVICE_tplink_tl-wr840n-v6=y' .config
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Build firmware
+        run: |
+          make defconfig
+          make download -j8
+          make -j2 V=s
+
+      - name: Collect firmware images
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUTPUT="bin/targets/ramips/mt76x8"
+          if [[ ! -d "$OUTPUT" ]]; then
+            echo "::error::Expected firmware output directory not found: $OUTPUT"
+            find bin -maxdepth 5 -type f -print || true
+            exit 1
+          fi
+
+          mkdir -p firmware-artifacts
+          find "$OUTPUT" -maxdepth 1 -type f \\( -name '*.bin' -o -name '*.img' -o -name '*.manifest' -o -name '*.buildinfo' -o -name '*.txt' \\) \\
+            -exec cp -v {} firmware-artifacts/ \\;
+
+          if ! find firmware-artifacts -maxdepth 1 -type f -name '*.bin' | grep -q .; then
+            echo "::error::Build completed but no .bin firmware images were produced."
+            exit 1
+          fi
+
+          (cd firmware-artifacts && sha256sum * > SHA256SUMS)
+          ls -lh firmware-artifacts
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-19.07-wr840n-v6x-${{ github.sha }}
+          path: firmware-artifacts/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
